@@ -3197,6 +3197,54 @@ function WindowMT:Minimize(state)
     if state == nil then state = not self.Minimized end
     state = state and true or false
     if state == self.Minimized then return end
+    if self.Config.Window.LowCostMinimize then
+        -- Se anima la carcasa, mientras el contenido pesado queda oculto.
+        self.Minimized = state
+        self._minId = self._minId + 1
+        local id = self._minId
+        local root, clip = self._root, self._bodyClip
+        if self._lowCostRootTween then self._lowCostRootTween:Cancel() end
+        if self._lowCostClipTween then self._lowCostClipTween:Cancel() end
+        if self._lowCostCompletion then self._lowCostCompletion:Disconnect() end
+        local function anchorTop(top)
+            if (self._topAnchored or false) == top then return end
+            local p = root.Position
+            local shift = self._eh * self._scale.Scale / 2
+            root.AnchorPoint = top and Vector2.new(0.5, 0) or Vector2.new(0.5, 0.5)
+            root.Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale,
+                p.Y.Offset + (top and -shift or shift))
+            self._minShift = top and shift or 0
+            self._topAnchored = top
+        end
+        self._body.Visible = false
+        if state then
+            if self._setCustOpen then self._setCustOpen(false) end
+            self:CloseSearch()
+            self:_hideTip()
+            self._grip.Visible = false
+            anchorTop(true)
+        else
+            clip.Visible = true
+        end
+        local info = TweenInfo.new(0.34, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+        self._lowCostRootTween = TweenService:Create(root, info,
+            { Size = UDim2.fromOffset(self._ew, state and MIN_H or self._eh) })
+        self._lowCostClipTween = TweenService:Create(clip, info,
+            { Size = UDim2.new(1, 0, 0, state and 0 or math.max(self._eh - BODY_OFFSET, 0)) })
+        self._lowCostCompletion = self._lowCostClipTween.Completed:Connect(function()
+            if id ~= self._minId then return end
+            if state then
+                clip.Visible = false
+            else
+                anchorTop(false)
+                self._body.Visible = true
+                self._grip.Visible = self.Config.Window.Resizable
+            end
+        end)
+        self._lowCostRootTween:Play()
+        self._lowCostClipTween:Play()
+        return
+    end
     self.Minimized = state
     self._minId = self._minId + 1
     local id = self._minId
@@ -4304,6 +4352,48 @@ function WindowMT:CreateTab(name, icon)
         self:SelectTab(tab)
     end
     return tab
+end
+
+-- Vista de tarjetas virtuales dentro de una pestaña. El consumidor recicla
+-- las tarjetas visibles en Canvas; la página conserva el recorte y el escalado.
+function TabMT:CreateCardGrid(o)
+    o = o or {}
+    local page = self._page
+    page.ScrollingEnabled = false
+    page.AutomaticCanvasSize = Enum.AutomaticSize.None
+    page.CanvasSize = UDim2.new()
+    self._full.Visible = false
+    for _, column in ipairs(self._cols) do column.Visible = false end
+    local root = create("Frame", {
+        Name = o.Name or "CardGrid", BackgroundTransparency = 1,
+        LayoutOrder = 0, ClipsDescendants = true, Parent = page,
+    })
+    local scroll = create("ScrollingFrame", {
+        Name = "CardScroll", BackgroundTransparency = 1, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(0, o.Top or 0),
+        Size = UDim2.new(1, 0, 1, -(o.Top or 0)),
+        CanvasSize = UDim2.new(), ScrollBarThickness = IS_TOUCH and 5 or 4,
+        ScrollBarImageColor3 = Theme.Accent,
+        ScrollingDirection = Enum.ScrollingDirection.Y, Parent = root,
+    })
+    local canvas = create("Frame", {
+        Name = "CardCanvas", BackgroundTransparency = 1,
+        Size = UDim2.new(1, -6, 0, 0), Parent = scroll,
+    })
+    local grid = {Frame = root, Scroll = scroll, Canvas = canvas}
+    function grid:SetTop(top)
+        if scroll.Position.Y.Offset == top then return end
+        scroll.Position = UDim2.fromOffset(0, top)
+        scroll.Size = UDim2.new(1, 0, 1, -top)
+        scroll.CanvasPosition = Vector2.zero
+    end
+    function grid:RefreshSize()
+        local height = math.max(160, page.AbsoluteSize.Y - 24)
+        if root.Size.Y.Offset ~= height then root.Size = UDim2.new(1, 0, 0, height) end
+    end
+    page:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() grid:RefreshSize() end)
+    grid:RefreshSize()
+    return grid
 end
 
 function WindowMT:SelectTab(tab)
@@ -7691,5 +7781,6 @@ function Library:CreateListWindow(o)
 end
 
 Library.new = function(opts) return Library:CreateWindow(opts) end
+Library.SupportsLowCostMinimize = true
 
 return Library
